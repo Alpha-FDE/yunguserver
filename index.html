@@ -1417,8 +1417,8 @@
     let skillsPlatform = "千问办公";
     const apiBase = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "https://cp1024-alphafde-studio.ms.show";
     const DEPLOY_SKILLS_BASE = "https://cp1024-alphafde-studio.ms.show";
-    // 默认安装命令始终指向部署版；勿写死本地 8766（创空间 SPA 也不可 curl skills.md）
-    const SKILLS_INSTALL = `curl -fsSL -A "Mozilla/5.0" ${DEPLOY_SKILLS_BASE}/skills.md`;
+    // 默认命令始终指向部署版；用健康检查验证连通性，Skill 契约已并入仓库 README。
+    const SKILLS_INSTALL = `curl -fsSL -A "Mozilla/5.0" ${DEPLOY_SKILLS_BASE}/api/health`;
     const SKILL_PLATFORMS = ["千问办公", "Qoder", "Claude Code", "Codex", "Trae", "豆包", "Workbuddy"];
     const USER_PERMS_KEY = "userPerms";
     const LEGACY_SKILL_PERMS_KEY = "skillPerms";
@@ -3956,18 +3956,18 @@
       const allowedNow = hasSkillPerm(opId, skillsPlatform);
       paint(`
         <div class="skills-hero">
-          <h2>一句话接入你的 Agent</h2>
+          <h2>用 HTTP API 接入你的 Agent</h2>
           <p class="lead">把云谷企服雷达智能匹配系统能力接到你正在用的 Agent。系统只出草稿，不代发微信。</p>
           <p class="cite" style="margin:0 0 12px">当前专员 ${esc(opId)} · Skill 授权为演示口径（见「权限管理」）</p>
           <div class="platform-pills">${pills}</div>
           <div class="term-block">
             <div><span class="prompt">$</span> <span class="cmd">${SKILLS_INSTALL}</span></div>
-            <span class="hint-line"># 当前选择：${esc(skillsPlatform)}${allowedNow ? "" : " · 无权限"}</span>
+            <span class="hint-line"># 当前选择：${esc(skillsPlatform)}${allowedNow ? "" : " · 无权限"} · 先验证部署连通性</span>
           </div>
           <div class="actions" style="margin-top:12px">
-            <button class="act primary" id="copyInstall" ${allowedNow ? "" : "disabled"}>复制安装命令</button>
+            <button class="act primary" id="copyInstall" ${allowedNow ? "" : "disabled"}>复制连通性检查命令</button>
           </div>
-          <p class="skills-note">完整契约与预设提问模板 T1–T7 见 <a href="${DEPLOY_SKILLS_BASE}/skills.md" target="_blank" style="color:var(--accent);text-decoration:underline"><code>${DEPLOY_SKILLS_BASE}/skills.md</code></a> · 当前页 API <code>${apiBase}</code></p>
+          <p class="skills-note">接入说明与接口边界见 <a href="${DEPLOY_SKILLS_BASE}/README.md" target="_blank" style="color:var(--accent);text-decoration:underline"><code>README.md</code></a> · 健康检查 <code>/api/health</code> · 当前页 API <code>${apiBase}</code></p>
         </div>
       `);
       document.querySelectorAll("[data-platform]").forEach((el) => {
@@ -3987,7 +3987,7 @@
             toast("当前专员无此 Skill 权限（演示）");
             return;
           }
-          copyText(SKILLS_INSTALL, "安装命令已复制");
+          copyText(SKILLS_INSTALL, "连通性检查命令已复制");
         };
       }
     }

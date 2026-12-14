@@ -42,14 +42,34 @@ function sendJson(res: http.ServerResponse, statusCode: number, data: any): void
 }
 
 function sendFile(res: http.ServerResponse, filePath: string, contentType: string): void {
-  if (!fs.existsSync(filePath)) {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Not Found");
     return;
   }
-  setCorsHeaders(res);
-  res.writeHead(200, { "Content-Type": contentType });
-  fs.createReadStream(filePath).pipe(res);
+  if (!stat.isFile()) {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not Found");
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+    } else {
+      res.end();
+    }
+  });
+  stream.on("open", () => {
+    setCorsHeaders(res);
+    res.writeHead(200, { "Content-Type": contentType });
+    stream.pipe(res);
+  });
 }
 
 function parseJsonBody<T = any>(req: http.IncomingMessage): Promise<T> {
@@ -89,19 +109,20 @@ function parseJsonBody<T = any>(req: http.IncomingMessage): Promise<T> {
 
 const server = http.createServer(async (req, res) => {
   const rawPath = (req.url || "/").split("?")[0];
-  // Reject traversal before WHATWG URL parsing can normalize dot segments away.
-  if (/\.\.(?:\/|%2f|$)/i.test(rawPath) || /%2e%2e/i.test(rawPath)) {
+  // Reject literal, fully encoded and half-encoded traversal before URL normalization.
+  if (/(?:\.|%2e){2}/i.test(rawPath)) {
     res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Forbidden");
     return;
   }
 
-  const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  let parsedUrl: URL;
   let pathname: string;
   try {
+    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     pathname = decodeURIComponent(parsedUrl.pathname);
   } catch {
-    return sendJson(res, 400, { error: "Malformed URL path" });
+    return sendJson(res, 400, { error: "Malformed URL" });
   }
   const query = Object.fromEntries(parsedUrl.searchParams.entries());
   const method = req.method?.toUpperCase() || "GET";
@@ -139,10 +160,16 @@ const server = http.createServer(async (req, res) => {
       const subPath = isScreenshots ? pathname.slice(13) : pathname.slice(7);
       const targetDir = isScreenshots ? "screenshots" : "logos";
       const targetRoot = path.resolve(ROOT, targetDir);
+
+      // A bare directory request is not a file; sendFile returns 404 for it.
+      if (subPath === "") {
+        return sendFile(res, targetRoot, "application/octet-stream");
+      }
+
       const fullPath = path.resolve(targetRoot, subPath);
 
       // Reject path traversal: the resolved file must stay inside the asset root.
-      if (fullPath !== targetRoot && !fullPath.startsWith(targetRoot + path.sep)) {
+      if (!fullPath.startsWith(targetRoot + path.sep)) {
         res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
         res.end("Forbidden");
         return;
@@ -275,8 +302,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/remind" && method === "POST") {
-      const body = await parseJsonBody(req);
-      auditRepo.recordRemind(body.company_id, body.channel, body.operator, body.note);
+      const body = await parseJsonBody<Record<string, unknown>>(req);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new HttpError(400, "Request body must be a JSON object");
+      }
+
+      const companyId = typeof body.company_id === "string" ? body.company_id.trim() : "";
+      if (!companyId) {
+        throw new HttpError(400, "company_id is required");
+      }
+
+      let channel = "sms";
+      if (body.channel !== undefined) {
+        if (typeof body.channel !== "string" || !body.channel.trim()) {
+          throw new HttpError(400, "channel must be a non-empty string");
+        }
+        channel = body.channel.trim();
+      }
+
+      const operator = typeof body.operator === "string" && body.operator.trim()
+        ? body.operator.trim()
+        : "OP-01";
+      const note = typeof body.note === "string" ? body.note : undefined;
+      auditRepo.recordRemind(companyId, channel, operator, note);
       return sendJson(res, 200, { ok: true, notice: "演示通道 · 不发公网", recorded: true });
     }
 

@@ -127,6 +127,9 @@ export class MatchingEngine {
     if (!match) {
       throw new HttpError(404, `Match not found for id: ${match_id}`);
     }
+    if (match.company_id !== company_id) {
+      throw new HttpError(400, "company_id does not match the match record");
+    }
 
     // A rejected match must never become an outbound draft.
     if (action === "confirm" && match.state === "排除") {
@@ -144,6 +147,7 @@ export class MatchingEngine {
       draft = `【企服通知】您好，关于申报《${title}》，园区专员已初审确认符合申报条件。申报窗口剩余约 ${days} 天，请及时与专员沟通补充材料。`;
     } else if (action === "reject") {
       nextState = "排除";
+      draft = null;
     }
 
     this.conn.transaction(() => {

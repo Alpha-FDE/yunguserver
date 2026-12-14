@@ -29,6 +29,13 @@ const FORBIDDEN_DOCUMENTS = [
   "POLICY_COLLECTION_SOP.md",
   "docs/OPEN_SOURCE_READINESS.md"
 ];
+// Basenames are enough to catch both `docs/OPEN_SOURCE_READINESS.md` and plain references.
+const FORBIDDEN_DOCUMENT_REFERENCES = [
+  "CLI_DOCKER_SOP.md",
+  "skills.md",
+  "POLICY_COLLECTION_SOP.md",
+  "OPEN_SOURCE_READINESS.md"
+];
 const RUNTIME_EXTENSIONS = [".db", ".db-journal", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".jsonl", ".log"];
 const URGENCIES = new Set(["urgent", "watch", "ok", "expired"]);
 const LIFECYCLES = new Set(["active", "expiring", "expired", "superseded"]);
@@ -81,8 +88,13 @@ function walk(directory, results = []) {
 
 function trackedFiles() {
   const result = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" });
-  must(result.status === 0, "git ls-files failed; run this guard inside a Git checkout");
-  return result.stdout.split("\0").filter(Boolean);
+  if (result.status === 0 && typeof result.stdout === "string") {
+    return result.stdout.split("\0").filter(Boolean);
+  }
+  // Degrade gracefully for exported tarballs or restricted worktrees while
+  // keeping the same strict scan: every non-ignored file is checked.
+  console.warn("[verify-repo] git metadata unavailable; scanning the worktree instead");
+  return walk(ROOT).map(toRelative);
 }
 
 function isForbiddenRuntimePath(relativePath) {
@@ -250,6 +262,24 @@ function extractLinks(markdown) {
   return links;
 }
 
+function checkCodeReferences() {
+  const productionTypeScript = walk(path.join(ROOT, "src")).filter(file => {
+    return file.endsWith(".ts") && path.basename(file) !== "test.ts";
+  });
+  const htmlFiles = walk(ROOT).filter(file => file.toLowerCase().endsWith(".html"));
+
+  for (const file of [...htmlFiles, ...productionTypeScript]) {
+    const relativePath = toRelative(file);
+    const text = fs.readFileSync(file, "utf8");
+    for (const removedDocument of FORBIDDEN_DOCUMENT_REFERENCES) {
+      must(
+        !text.includes(removedDocument),
+        `${relativePath} references removed document ${removedDocument}`
+      );
+    }
+  }
+}
+
 function checkDocumentation() {
   for (const relativePath of FORBIDDEN_DOCUMENTS) {
     must(!fs.existsSync(path.join(ROOT, relativePath)), `removed document was reintroduced: ${relativePath}`);
@@ -266,7 +296,7 @@ function checkDocumentation() {
     const relativePath = toRelative(markdownFile);
     const text = fs.readFileSync(markdownFile, "utf8");
 
-    for (const removedDocument of FORBIDDEN_DOCUMENTS) {
+    for (const removedDocument of FORBIDDEN_DOCUMENT_REFERENCES) {
       must(!text.includes(removedDocument), `${relativePath} references removed document ${removedDocument}`);
     }
 
@@ -296,6 +326,7 @@ check("production dependencies are empty", checkPackageDependencies);
 check("static_db.json is valid and benefit flags are consistent", checkStaticDb);
 check("no runtime artifacts are tracked or present", checkRuntimeArtifacts);
 check("no private keys or unmasked phone numbers are present", checkSecretsAndPii);
+check("no removed-document references in HTML or production TypeScript", checkCodeReferences);
 check("documentation guard (removed docs, AGENTS.md size, local links)", checkDocumentation);
 
 if (failures.length > 0) {

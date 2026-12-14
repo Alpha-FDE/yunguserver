@@ -124,15 +124,25 @@ async function testStaticAndSecurity(base: string): Promise<void> {
   equals(health.json.ok, true, "health payload reports ok=true");
   ok(health.json.records && health.json.records.policies >= 48, "health payload reports seeded records");
 
+  const index = await api(base, "GET", "/");
+  equals(index.status, 200, "GET / returns the workspace");
+  ok(!index.text.includes("skills.md"), "workspace no longer references the removed skills document");
+  ok(index.text.includes("/api/health"), "workspace uses the health endpoint for connectivity");
+
   const traversalScreenshot = await rawGet(base, "/screenshots/%2e%2e%2f.env.example");
   equals(traversalScreenshot.status, 403, "encoded traversal under /screenshots/ returns 403");
 
   const literalTraversal = await rawGet(base, "/screenshots/../.env.example");
   equals(literalTraversal.status, 403, "literal .. traversal under /screenshots/ returns 403");
 
+  const halfEncodedTraversal = await rawGet(base, "/screenshots/.%2e%2f.env.example");
+  equals(halfEncodedTraversal.status, 403, "half-encoded .%2e traversal returns 403");
+
   const traversalLogo = await rawGet(base, "/logos/..%2f..%2fsrc%2fserver.ts");
   equals(traversalLogo.status, 403, "encoded traversal under /logos/ returns 403");
 
+  equals((await rawGet(base, "/screenshots/")).status, 404, "bare /screenshots/ directory request returns 404");
+  equals((await rawGet(base, "/logos/")).status, 404, "bare /logos/ directory request returns 404");
   equals((await rawGet(base, "/alphafde.db")).status, 404, "runtime database path is not exposed");
   equals((await rawGet(base, "/.env")).status, 404, "environment file is not exposed");
   equals((await rawGet(base, "/skills.md")).status, 404, "removed skills contract is not served");
@@ -209,6 +219,7 @@ async function testConfirm(base: string): Promise<void> {
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_token", action: "bogus" }))).status, 400, "POST /api/confirm with an unknown action returns 400");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ match_id: "m_opc1_token", action: "confirm" }))).status, 400, "POST /api/confirm without company_id returns 400");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "missing_match", action: "confirm" }))).status, 404, "POST /api/confirm with an unknown match returns 404");
+  equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_2", match_id: "m_opc1_token", action: "confirm" }))).status, 400, "POST /api/confirm rejects a mismatched company_id");
 
   const excluded = await api(base, "POST", "/api/confirm", JSON.stringify({
     company_id: "corp_opc_1",
@@ -244,6 +255,49 @@ async function testConfirm(base: string): Promise<void> {
   equals(confirmed.status, 200, "confirm succeeds for a non-excluded match");
   equals(confirmed.json.state, "符合", "confirm stores the matched state");
   ok(typeof confirmed.json.draft === "string" && confirmed.json.draft.length > 0, "confirm creates an outbound draft only after confirmation");
+
+  const afterConfirm = await api(base, "GET", "/api/policy_match?company_id=corp_opc_1");
+  const tokenAfterConfirm = afterConfirm.json.matches.find((item: any) => item.id === "m_opc1_token");
+  ok(tokenAfterConfirm, "confirmed match is readable after confirmation");
+  ok(typeof tokenAfterConfirm.draft === "string" && tokenAfterConfirm.draft.length > 0, "confirmed match stores its draft");
+
+  const rejectedConfirmed = await api(base, "POST", "/api/confirm", JSON.stringify({
+    company_id: "corp_opc_1",
+    match_id: "m_opc1_token",
+    action: "reject",
+    operator: "OP-TEST"
+  }));
+  equals(rejectedConfirmed.status, 200, "reject accepts a previously confirmed match");
+  equals(rejectedConfirmed.json.state, "排除", "reject transitions a confirmed match to excluded");
+  equals(rejectedConfirmed.json.draft, null, "reject clears the historical draft in the response");
+
+  const afterReject = await api(base, "GET", "/api/policy_match?company_id=corp_opc_1");
+  const tokenAfterReject = afterReject.json.matches.find((item: any) => item.id === "m_opc1_token");
+  ok(tokenAfterReject, "rejected confirmed match is still readable");
+  equals(tokenAfterReject.draft, null, "reject clears the historical draft in storage");
+}
+
+async function testAuxiliaryMutations(base: string): Promise<void> {
+  const oversizedBody = "x".repeat(1024 * 1024 + 1);
+  equals((await api(base, "POST", "/api/sop", oversizedBody)).status, 413, "POST /api/sop with a body over 1 MiB returns 413");
+
+  const reminder = await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1" }));
+  equals(reminder.status, 200, "POST /api/remind accepts a valid company_id");
+  equals(reminder.json.recorded, true, "POST /api/remind records the reminder");
+
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ channel: "sms" }))).status, 400, "POST /api/remind without company_id returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "" }))).status, 400, "POST /api/remind with an empty channel returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms" }))).status, 200, "POST /api/remind accepts an explicit channel");
+
+  const review = await api(base, "POST", "/api/review", JSON.stringify({
+    company_id: "corp_opc_1",
+    match_id: "m_opc1_clinic",
+    action: "reject",
+    operator: "OP-TEST"
+  }));
+  equals(review.status, 200, "POST /api/review records a decision");
+  equals(review.json.state, "排除", "POST /api/review applies the decision");
+  equals(review.json.draft, null, "POST /api/review reject clears the draft");
 }
 
 async function testServices(conn: DatabaseConnection): Promise<void> {
@@ -316,6 +370,7 @@ async function main(): Promise<void> {
     await testPolicyMatchFor(base);
     await testSop(base);
     await testConfirm(base);
+    await testAuxiliaryMutations(base);
     await testServices(conn);
 
     console.log(`\nALL ${passed} CHECKS PASSED`);
