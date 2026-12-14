@@ -177,6 +177,35 @@ async function testPolicyMatchFor(base: string): Promise<void> {
   ok((await api(base, "GET", "/api/policy_match_for?radar_id=rad_hz_opc&benefit=both")).json.items.length > 0, "dual-benefit policy is included for benefit=both");
 }
 
+async function testQueryValidation(base: string): Promise<void> {
+  const companyRoutes = ["/api/company_profile", "/api/policy_match", "/api/corp_home"];
+  for (const route of companyRoutes) {
+    const missing = await api(base, "GET", route);
+    equals(missing.status, 400, `${route} without company_id returns 400`);
+    equals(missing.json.error, "company_id is required", `${route} missing company_id error message`);
+
+    const empty = await api(base, "GET", `${route}?company_id=`);
+    equals(empty.status, 400, `${route} with empty company_id returns 400`);
+
+    const blank = await api(base, "GET", `${route}?company_id=%20%20`);
+    equals(blank.status, 400, `${route} with whitespace company_id returns 400`);
+
+    const notFound = await api(base, "GET", `${route}?company_id=missing_company`);
+    equals(notFound.status, 404, `${route} with unknown company_id returns 404`);
+  }
+
+  const missingBody = await api(base, "GET", "/api/policy_body");
+  equals(missingBody.status, 400, "/api/policy_body without id returns 400");
+  equals(missingBody.json.error, "id is required", "/api/policy_body missing id error message");
+  equals((await api(base, "GET", "/api/policy_body?id=")).status, 400, "/api/policy_body with empty id returns 400");
+  equals((await api(base, "GET", "/api/policy_body?id=%20%20")).status, 400, "/api/policy_body with whitespace id returns 400");
+  equals((await api(base, "GET", "/api/policy_body?id=missing_policy")).status, 404, "/api/policy_body with unknown id returns 404");
+  equals((await api(base, "GET", "/api/policy_body?id=rad_hz_opc")).status, 200, "/api/policy_body with valid id returns 200");
+
+  equals((await api(base, "GET", "/api/companies?size_band=opc")).status, 200, "/api/companies filters by size_band");
+  equals((await api(base, "GET", "/api/match_board?state=%E7%AC%A6%E5%90%88")).status, 200, "/api/match_board filters by state");
+}
+
 async function testSop(base: string): Promise<void> {
   const matchId = "m_opc_hz_1";
 
@@ -184,6 +213,11 @@ async function testSop(base: string): Promise<void> {
   equals((await api(base, "POST", "/api/sop", "")).status, 400, "POST /api/sop with an empty body returns 400");
   equals((await api(base, "POST", "/api/sop", JSON.stringify({ match_id: matchId, action: "bogus" }))).status, 400, "POST /api/sop with an unknown action returns 400");
   equals((await api(base, "POST", "/api/sop", JSON.stringify({ action: "next" }))).status, 400, "POST /api/sop without match_id returns 400");
+  equals((await api(base, "POST", "/api/sop", "[]")).status, 400, "POST /api/sop with array body returns 400");
+  equals((await api(base, "POST", "/api/sop", "null")).status, 400, "POST /api/sop with null body returns 400");
+  equals((await api(base, "POST", "/api/sop", JSON.stringify({ match_id: matchId, action: "next", operator: null }))).status, 400, "POST /api/sop with operator=null returns 400");
+  equals((await api(base, "POST", "/api/sop", JSON.stringify({ match_id: matchId, action: "next", operator: {} }))).status, 400, "POST /api/sop with operator={} returns 400");
+  equals((await api(base, "POST", "/api/sop", JSON.stringify({ match_id: matchId, action: "next", note: {} }))).status, 400, "POST /api/sop with note={} returns 400");
   equals((await api(base, "POST", "/api/sop", JSON.stringify({ match_id: "missing_match", action: "next" }))).status, 404, "POST /api/sop with an unknown match returns 404");
 
   const accepted = await api(base, "POST", "/api/sop", JSON.stringify({ match_id: matchId, action: "accept", operator: "OP-TEST" }));
@@ -218,6 +252,10 @@ async function testConfirm(base: string): Promise<void> {
   equals((await api(base, "POST", "/api/confirm", "")).status, 400, "POST /api/confirm with an empty body returns 400");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_token", action: "bogus" }))).status, 400, "POST /api/confirm with an unknown action returns 400");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ match_id: "m_opc1_token", action: "confirm" }))).status, 400, "POST /api/confirm without company_id returns 400");
+  equals((await api(base, "POST", "/api/confirm", "[]")).status, 400, "POST /api/confirm with array body returns 400");
+  equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_token", action: "confirm", operator: null }))).status, 400, "POST /api/confirm with operator=null returns 400");
+  equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_token", action: "confirm", operator: {} }))).status, 400, "POST /api/confirm with operator={} returns 400");
+  equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_token", action: "confirm", note: {} }))).status, 400, "POST /api/confirm with note={} returns 400");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_1", match_id: "missing_match", action: "confirm" }))).status, 404, "POST /api/confirm with an unknown match returns 404");
   equals((await api(base, "POST", "/api/confirm", JSON.stringify({ company_id: "corp_opc_2", match_id: "m_opc1_token", action: "confirm" }))).status, 400, "POST /api/confirm rejects a mismatched company_id");
 
@@ -285,9 +323,39 @@ async function testAuxiliaryMutations(base: string): Promise<void> {
   equals(reminder.status, 200, "POST /api/remind accepts a valid company_id");
   equals(reminder.json.recorded, true, "POST /api/remind records the reminder");
 
+  equals((await api(base, "POST", "/api/remind", "[]")).status, 400, "POST /api/remind with array body returns 400");
   equals((await api(base, "POST", "/api/remind", JSON.stringify({ channel: "sms" }))).status, 400, "POST /api/remind without company_id returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "missing_company", channel: "sms" }))).status, 404, "POST /api/remind with unknown company_id returns 404");
   equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "" }))).status, 400, "POST /api/remind with an empty channel returns 400");
-  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms" }))).status, 200, "POST /api/remind accepts an explicit channel");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "wechat" }))).status, 400, "POST /api/remind with unsupported channel returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms", operator: null }))).status, 400, "POST /api/remind with operator=null returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms", operator: {} }))).status, 400, "POST /api/remind with operator={} returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms", note: {} }))).status, 400, "POST /api/remind with note={} returns 400");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "sms" }))).status, 200, "POST /api/remind accepts sms channel");
+  equals((await api(base, "POST", "/api/remind", JSON.stringify({ company_id: "corp_opc_1", channel: "call" }))).status, 200, "POST /api/remind accepts call channel");
+
+  equals((await api(base, "POST", "/api/review", "[]")).status, 400, "POST /api/review with array body returns 400");
+  equals((await api(base, "POST", "/api/review", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_clinic", action: "reject", operator: null }))).status, 400, "POST /api/review with operator=null returns 400");
+  equals((await api(base, "POST", "/api/review", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_clinic", action: "reject", operator: {} }))).status, 400, "POST /api/review with operator={} returns 400");
+  equals((await api(base, "POST", "/api/review", JSON.stringify({ company_id: "corp_opc_1", match_id: "m_opc1_clinic", action: "reject", note: {} }))).status, 400, "POST /api/review with note={} returns 400");
+
+  const submitted = await api(base, "POST", "/api/review", JSON.stringify({
+    company_id: "corp_opc_1",
+    match_id: "test_match_test_policy_enterprise_only",
+    action: "submit"
+  }));
+  equals(submitted.status, 200, "POST /api/review accepts submit action from frontend");
+  equals(submitted.json.state, "待审核", "POST /api/review submit transitions to 待审核");
+  equals(submitted.json.draft, null, "POST /api/review submit does not create a draft");
+
+  const returned = await api(base, "POST", "/api/review", JSON.stringify({
+    company_id: "corp_opc_1",
+    match_id: "test_match_test_policy_enterprise_only",
+    action: "return"
+  }));
+  equals(returned.status, 200, "POST /api/review accepts return action from frontend");
+  equals(returned.json.state, "待检验", "POST /api/review return transitions to 待检验");
+  equals(returned.json.draft, null, "POST /api/review return clears any draft");
 
   const review = await api(base, "POST", "/api/review", JSON.stringify({
     company_id: "corp_opc_1",
@@ -368,6 +436,7 @@ async function main(): Promise<void> {
     await seedBenefitFixtures(conn);
     await testStaticAndSecurity(base);
     await testPolicyMatchFor(base);
+    await testQueryValidation(base);
     await testSop(base);
     await testConfirm(base);
     await testAuxiliaryMutations(base);

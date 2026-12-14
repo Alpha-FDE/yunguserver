@@ -349,34 +349,76 @@ class AlphaDatabaseClient {
                 primary_action: m.primary_action
             };
         }
-        if (pathname === "/api/confirm" && method === "POST") {
-            const body = typeof opts.body === "string" ? JSON.parse(opts.body) : (opts.body || {});
-            const m = this.store.matches.find(item => item.id === body.match_id);
+        if ((pathname === "/api/confirm" || pathname === "/api/review") && method === "POST") {
+            const body = typeof opts.body === "string"
+                ? (opts.body ? JSON.parse(opts.body) : {})
+                : (opts.body ?? {});
+            if (!body || typeof body !== "object" || Array.isArray(body)) {
+                throw new Error("Request body must be a JSON object");
+            }
+            const allowedActions = pathname === "/api/confirm"
+                ? new Set(["confirm", "reject", "escalate"])
+                : new Set(["confirm", "reject", "escalate", "submit", "return"]);
+            if (typeof body.action !== "string" || !allowedActions.has(body.action)) {
+                throw new Error(`Unsupported action: ${String(body.action)}`);
+            }
+            const matchId = typeof body.match_id === "string" ? body.match_id.trim() : "";
+            if (!matchId)
+                throw new Error("match_id is required");
+            const companyId = typeof body.company_id === "string" ? body.company_id.trim() : "";
+            if (!companyId)
+                throw new Error("company_id is required");
+            if (body.operator !== undefined && typeof body.operator !== "string") {
+                throw new Error("operator must be a string");
+            }
+            const operator = typeof body.operator === "string" && body.operator.trim()
+                ? body.operator.trim()
+                : "OP-01";
+            if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+                throw new Error("note must be a string");
+            }
+            const m = this.store.matches.find(item => item.id === matchId);
             if (!m)
-                throw new Error(`match_id not found: ${body.match_id}`);
+                throw new Error(`match_id not found: ${matchId}`);
+            if (m.company_id !== companyId) {
+                throw new Error("company_id does not match the match record");
+            }
+            if (body.action === "confirm" && m.state === "排除") {
+                throw new Error("Cannot confirm a match that was excluded");
+            }
             if (body.action === "confirm") {
                 m.state = "符合";
                 const r = this.store.policies.find(p => p.id === m.radar_id);
-                m.draft = `【企服通知】您好，关于申报《${r?.title || m.label || "相关扶持政策"}》，园区专员已初审确认符合申报条件。申报窗口剩余约 ${r?.days_left || 5} 天，请及时与专员沟通补充材料。`;
+                m.draft = `【企服通知】您好，关于申报《${r?.title || m.label || "相关扶持政策"}》，园区专员已初审确认符合申报条件。申报窗口剩余约 ${r?.days_left ?? 5} 天，请及时与专员沟通补充材料。`;
             }
             else if (body.action === "reject") {
                 m.state = "排除";
+                m.draft = null;
+            }
+            else if (body.action === "submit") {
+                m.state = "待审核";
+                m.draft = null;
+            }
+            else if (body.action === "return") {
+                m.state = "待检验";
+                m.draft = null;
             }
             this.store.confirm_logs.unshift({
                 ts: new Date().toISOString(),
-                match_id: body.match_id,
+                company_id: companyId,
+                match_id: matchId,
                 action: body.action,
-                operator: body.operator || "OP-01",
-                draft: m.draft
+                operator,
+                draft: m.draft ?? null
             });
             this.save();
             return {
                 ok: true,
-                company_id: body.company_id,
-                match_id: body.match_id,
+                company_id: companyId,
+                match_id: matchId,
                 action: body.action,
                 state: m.state,
-                draft: m.draft
+                draft: m.draft ?? null
             };
         }
         return null;

@@ -12,10 +12,20 @@ import {
   PolicyMatchForResponse,
   ConfirmMutationRequest,
   ConfirmMutationResponse,
+  ReviewMutationRequest,
   CompanyProfileResponse
 } from "../types/api";
 import { SOP_STEPS, SOP_PRIMARY_ACTIONS } from "./sopStateMachine";
 import { HttpError } from "../httpError";
+import {
+  assertJsonObject,
+  parseOperator,
+  parseOptionalNote,
+  requireNonEmptyString
+} from "../requestValidation";
+
+const CONFIRM_ACTIONS = new Set(["confirm", "reject", "escalate"]);
+const REVIEW_ACTIONS = new Set(["confirm", "reject", "escalate", "submit", "return"]);
 
 export class MatchingEngine {
   private matchRepo: MatchRepository;
@@ -108,26 +118,34 @@ export class MatchingEngine {
   }
 
   public confirmMatch(req: ConfirmMutationRequest): ConfirmMutationResponse {
-    if (!req || typeof req !== "object") {
-      throw new HttpError(400, "Request body must be a JSON object");
-    }
+    return this.applyMatchMutation(req, CONFIRM_ACTIONS, "confirm");
+  }
 
-    const { company_id, match_id, action, operator = "OP-01" } = req;
-    if (action !== "confirm" && action !== "reject" && action !== "escalate") {
-      throw new HttpError(400, `Unsupported confirm action: ${String(action)}`);
-    }
-    if (typeof match_id !== "string" || !match_id.trim()) {
-      throw new HttpError(400, "match_id is required");
-    }
-    if (typeof company_id !== "string" || !company_id.trim()) {
-      throw new HttpError(400, "company_id is required");
-    }
+  public reviewMatch(req: ReviewMutationRequest): ConfirmMutationResponse {
+    return this.applyMatchMutation(req, REVIEW_ACTIONS, "review");
+  }
 
-    const match = this.matchRepo.findById(match_id);
+  private applyMatchMutation(
+    req: unknown,
+    allowedActions: ReadonlySet<string>,
+    endpointKind: "confirm" | "review"
+  ): ConfirmMutationResponse {
+    const body = assertJsonObject(req);
+
+    const action = body.action;
+    if (typeof action !== "string" || !allowedActions.has(action)) {
+      throw new HttpError(400, `Unsupported ${endpointKind} action: ${String(action)}`);
+    }
+    const matchId = requireNonEmptyString(body.match_id, "match_id");
+    const companyId = requireNonEmptyString(body.company_id, "company_id");
+    const operator = parseOperator(body.operator);
+    parseOptionalNote(body.note);
+
+    const match = this.matchRepo.findById(matchId);
     if (!match) {
-      throw new HttpError(404, `Match not found for id: ${match_id}`);
+      throw new HttpError(404, `Match not found for id: ${matchId}`);
     }
-    if (match.company_id !== company_id) {
+    if (match.company_id !== companyId) {
       throw new HttpError(400, "company_id does not match the match record");
     }
 
@@ -148,17 +166,23 @@ export class MatchingEngine {
     } else if (action === "reject") {
       nextState = "排除";
       draft = null;
+    } else if (action === "submit") {
+      nextState = "待审核";
+      draft = null;
+    } else if (action === "return") {
+      nextState = "待检验";
+      draft = null;
     }
 
     this.conn.transaction(() => {
-      this.matchRepo.updateStateAndDraft(match_id, nextState, draft);
-      this.auditRepo.recordConfirmAction(company_id, match_id, action, operator, draft);
+      this.matchRepo.updateStateAndDraft(matchId, nextState, draft);
+      this.auditRepo.recordConfirmAction(companyId, matchId, action, operator, draft);
     });
 
     return {
       ok: true,
-      company_id,
-      match_id,
+      company_id: companyId,
+      match_id: matchId,
       action,
       state: nextState,
       draft

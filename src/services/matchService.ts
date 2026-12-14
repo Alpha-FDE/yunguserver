@@ -6,11 +6,7 @@ import { Company, Match, SopStepDef, Policy } from "../types/schema";
 import {
   CompanyProfileResponse,
   PolicyMatchResponse,
-  PolicyMatchForResponse,
-  SopMutationRequest,
-  SopMutationResponse,
-  ConfirmMutationRequest,
-  ConfirmMutationResponse
+  PolicyMatchForResponse
 } from "../types/api";
 
 const SOP_STEPS: SopStepDef[] = [
@@ -224,86 +220,6 @@ export class MatchService {
       urgency: radar.urgency || "ok",
       days_left: radar.days_left || 0,
       items
-    };
-  }
-
-  public static mutateSop(req: SopMutationRequest): SopMutationResponse {
-    const { match_id, action, operator } = req;
-    const m = dbManager.queryOne<any>("SELECT * FROM matches WHERE id = ?", [match_id]);
-    if (!m) throw new Error(`match_id not found: ${match_id}`);
-
-    let step = m.sop_step ?? 0;
-    let status = m.sop_status || "active";
-
-    if (action === "next") {
-      if (step < 4) step += 1;
-      if (step === 4) status = "passed";
-    } else if (action === "accept") {
-      step = Math.max(step, 1);
-    } else if (action === "reject") {
-      status = "rejected";
-    } else if (action === "reset") {
-      step = Math.max(0, step - 1);
-      status = "active";
-    }
-
-    const primaryAction = SOP_ACTIONS[step] || "标记已通过";
-
-    dbManager.run(
-      "UPDATE matches SET sop_step = ?, sop_status = ?, primary_action = ? WHERE id = ?",
-      [step, status, primaryAction, match_id]
-    );
-
-    dbManager.run(
-      "INSERT INTO sop_logs (ts, match_id, action, operator) VALUES (?, ?, ?, ?)",
-      [new Date().toISOString(), match_id, action, operator || "OP-01"]
-    );
-
-    return {
-      ok: true,
-      match_id,
-      current: step,
-      sop_step: step,
-      sop_status: status,
-      primary_action: primaryAction
-    };
-  }
-
-  public static mutateConfirm(req: ConfirmMutationRequest): ConfirmMutationResponse {
-    const { company_id, match_id, action, operator } = req;
-    const m = dbManager.queryOne<any>("SELECT * FROM matches WHERE id = ?", [match_id]);
-    if (!m) throw new Error(`match_id not found: ${match_id}`);
-
-    let state = m.state;
-    let draft = m.draft;
-
-    if (action === "confirm") {
-      state = "符合";
-      const pRow = dbManager.queryOne<any>("SELECT title, days_left FROM policies WHERE id = ?", [m.radar_id]);
-      const title = pRow ? pRow.title : (m.label || "相关扶持政策");
-      const days = pRow ? (pRow.days_left || 5) : 5;
-      draft = `【企服通知】您好，关于申报《${title}》，园区专员已初审确认符合申报条件。申报窗口剩余约 ${days} 天，请及时与专员沟通补充材料。`;
-    } else if (action === "reject") {
-      state = "排除";
-    }
-
-    dbManager.run(
-      "UPDATE matches SET state = ?, draft = ? WHERE id = ?",
-      [state, draft, match_id]
-    );
-
-    dbManager.run(
-      "INSERT INTO confirm_logs (ts, company_id, match_id, action, operator, draft) VALUES (?, ?, ?, ?, ?, ?)",
-      [new Date().toISOString(), company_id, match_id, action, operator || "OP-01", draft]
-    );
-
-    return {
-      ok: true,
-      company_id,
-      match_id,
-      action,
-      state,
-      draft
     };
   }
 

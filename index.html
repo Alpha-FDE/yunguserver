@@ -2520,12 +2520,14 @@
           const action = el.hasAttribute("data-submit") ? "submit" : "return";
           const matchId = el.getAttribute("data-submit") || el.getAttribute("data-return");
           const cid = el.getAttribute("data-cid") || fallbackCid;
+          const opEl = document.getElementById("operator");
+          const operator = (opEl && opEl.value) || "OP-01";
           setBusy(true);
           try {
             await api("/api/review", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ company_id: cid, match_id: matchId, action }),
+              body: JSON.stringify({ company_id: cid, match_id: matchId, action, operator }),
             });
             toast(action === "submit" ? "已送审 · 进入待审核" : "已退回 · 待检验");
             await refreshAfterMatchAction(cid);

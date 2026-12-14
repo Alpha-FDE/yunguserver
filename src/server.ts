@@ -16,6 +16,15 @@ import { DashboardService } from "./services/dashboardService";
 import { SopStateMachine } from "./services/sopStateMachine";
 import { MatchingEngine } from "./services/matchingEngine";
 import { HttpError } from "./httpError";
+import {
+  assertJsonObject,
+  optionalString,
+  parseOperator,
+  parseOptionalNote,
+  requireNonEmptyString
+} from "./requestValidation";
+
+const REMIND_CHANNELS = new Set(["sms", "call"]);
 
 const ROOT = path.resolve(__dirname, "../");
 const PORT = parseInt(process.env.PORT || "8766", 10);
@@ -210,47 +219,44 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/policy_radar") {
       const resp = RadarService.getRadarPolicies({
-        channel: query.channel as string,
-        benefit: query.benefit as string,
-        include_expired: query.include_expired as string
+        channel: optionalString(query.channel),
+        benefit: optionalString(query.benefit),
+        include_expired: optionalString(query.include_expired)
       });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/company_profile") {
-      const cid = query.company_id as string;
+      const cid = requireNonEmptyString(query.company_id, "company_id");
       const resp = matchingEngine.getCompanyProfile(cid);
       if (!resp) return sendJson(res, 404, { error: "Company not found" });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/policy_match") {
-      const cid = query.company_id as string;
+      const cid = requireNonEmptyString(query.company_id, "company_id");
       const resp = matchingEngine.getMatchesForCompany(cid);
       if (!resp) return sendJson(res, 404, { error: "Company not found" });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/policy_match_for") {
-      const rid = typeof query.radar_id === "string" ? query.radar_id.trim() : "";
-      if (!rid) {
-        return sendJson(res, 400, { error: "radar_id is required" });
-      }
-      const resp = matchingEngine.getMatchesForRadar(rid, query.benefit as string);
+      const rid = requireNonEmptyString(query.radar_id, "radar_id");
+      const resp = matchingEngine.getMatchesForRadar(rid, optionalString(query.benefit));
       if (!resp) return sendJson(res, 404, { error: "Radar item not found" });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/companies") {
       const resp = MatchService.getCompanies({
-        size_band: query.size_band as string,
-        direction: query.direction as string
+        size_band: optionalString(query.size_band),
+        direction: optionalString(query.direction)
       });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/corp_home") {
-      const cid = query.company_id as string;
+      const cid = requireNonEmptyString(query.company_id, "company_id");
       const resp = matchingEngine.getCorpHome(cid);
       if (!resp) return sendJson(res, 404, { error: "Company not found" });
       return sendJson(res, 200, resp);
@@ -258,14 +264,14 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/match_board") {
       const resp = MatchService.getMatchBoard({
-        state: query.state as string,
-        benefit: query.benefit as string
+        state: optionalString(query.state),
+        benefit: optionalString(query.benefit)
       });
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/policy_body") {
-      const rid = query.id as string;
+      const rid = requireNonEmptyString(query.id, "id");
       const resp = RadarService.getPolicyBody(rid);
       if (!resp) return sendJson(res, 404, { error: "Policy not found" });
       return sendJson(res, 200, resp);
@@ -297,20 +303,13 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/review" && method === "POST") {
       const body = await parseJsonBody(req);
-      const resp = matchingEngine.confirmMatch(body);
+      const resp = matchingEngine.reviewMatch(body);
       return sendJson(res, 200, resp);
     }
 
     if (pathname === "/api/remind" && method === "POST") {
-      const body = await parseJsonBody<Record<string, unknown>>(req);
-      if (!body || typeof body !== "object" || Array.isArray(body)) {
-        throw new HttpError(400, "Request body must be a JSON object");
-      }
-
-      const companyId = typeof body.company_id === "string" ? body.company_id.trim() : "";
-      if (!companyId) {
-        throw new HttpError(400, "company_id is required");
-      }
+      const body = assertJsonObject(await parseJsonBody<unknown>(req));
+      const companyId = requireNonEmptyString(body.company_id, "company_id");
 
       let channel = "sms";
       if (body.channel !== undefined) {
@@ -318,12 +317,18 @@ const server = http.createServer(async (req, res) => {
           throw new HttpError(400, "channel must be a non-empty string");
         }
         channel = body.channel.trim();
+        if (!REMIND_CHANNELS.has(channel)) {
+          throw new HttpError(400, `Unsupported remind channel: ${channel}`);
+        }
       }
 
-      const operator = typeof body.operator === "string" && body.operator.trim()
-        ? body.operator.trim()
-        : "OP-01";
-      const note = typeof body.note === "string" ? body.note : undefined;
+      const operator = parseOperator(body.operator);
+      const note = parseOptionalNote(body.note);
+
+      if (!companyRepo.findById(companyId)) {
+        throw new HttpError(404, "Company not found");
+      }
+
       auditRepo.recordRemind(companyId, channel, operator, note);
       return sendJson(res, 200, { ok: true, notice: "演示通道 · 不发公网", recorded: true });
     }
