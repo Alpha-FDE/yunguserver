@@ -6,34 +6,21 @@ The `main` branch is the supported line. Security fixes are applied there first.
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities privately through the repository's GitHub Security Advisories
-tab. Do not open a public issue for a security report.
+Report vulnerabilities privately through this repository's GitHub Security Advisories tab.
+Do not open a public issue for a security report.
 
-Include:
-
-- the affected endpoint, file or commit;
-- reproduction steps or a proof of concept;
-- the impact you believe is possible;
-- any suggested fix.
-
-We aim to acknowledge reports within five working days.
+Please include the affected endpoint or file, reproduction steps, the impact you believe is
+possible, and any suggested fix. We aim to acknowledge reports within five working days.
 
 ## Scope
 
-In scope:
+In scope: the HTTP server and static-file handling in `src/`, the SQLite layer and repositories,
+and the browser workspace (`index.html`, `src/client/`).
 
-- the HTTP server in `src/server.ts` and its static-file handling;
-- the SQLite data layer in `src/db/` and the repositories;
-- the browser workspace in `index.html` and `src/client/`.
-
-Out of scope:
-
-- the demo seed data, which is synthetic and intentionally public;
-- third-party services listed in `REFERENCES.md`;
-- vulnerabilities that require a compromised host or an already-exported `.env`.
+Out of scope: the synthetic demo seed data, third-party products, and issues that require a
+compromised host or an already-exported `.env`.
 
 ## Data handling
 
-This repository ships synthetic demo data only. Do not deploy it with real enterprise or
-personal records unless you have a lawful basis and a retention policy. Runtime databases,
-JSONL logs and audit logs are git-ignored and must never be committed.
+This repository ships synthetic demo data only. Do not deploy it with real enterprise or personal
+records unless you have a lawful basis and a retention policy.

@@ -11,7 +11,7 @@ Maintained by [Alpha-FDE](https://github.com/Alpha-FDE) · Product site: [alphaf
 ## Positioning
 
 Yungu Policy Radar ("云谷政策雷达") turns scattered public policies into an auditable service
-pipeline. It answers two questions for a park operator with a very small service team:
+pipeline. For a park operator with a small service team it answers two questions:
 
 1. Which current policies, public events, platform rules and park resources fit a given company?
 2. Which companies should be contacted first when a filing window is about to close?
@@ -25,53 +25,32 @@ against the official document and the acceptance window.
 
 ---
 
-## Core capabilities
+## What works today
 
-- **Three-state matching** — `符合` / `待核验` / `排除`, each with the citation, the gap and the confirmed source field.
-- **Six radar channels** — government policies, public events, platform rules, Alibaba services, park services, institution services.
-- **Lifecycle hygiene** — `active` / `superseded` / `expired`; superseded and closed items are hidden automatically.
-- **Deadline-driven outreach** — ranks eligible companies when a window is closing, so the smallest team can act first.
-- **Five-step SOP** — send → accepted → submitted → in progress → passed, with a state machine and audit trail.
-- **Dual benefit view** — shows whether an item helps the park (`helps_park`) and the enterprise (`helps_enterprise`).
-- **Agent-ready API** — JSON endpoints and a `skills.md` contract for AI agents.
+- **Three-state matching** — `符合` / `待核验` / `排除`, with citation, gap and confirmed source fields.
+- **Six radar channels** — government policies, public events, platform rules, Alibaba services, park services and institution services.
+- **Five-step SOP** — send → accepted → submitted → in progress → passed, backed by a state machine and an audit log.
+- **Dual-benefit view** — `helps_park` / `helps_enterprise` flags and benefit filters on the radar and matching endpoints.
+- **JSON HTTP API** — a small native Node server plus a browser-only static mode.
 
----
+Current boundaries:
 
-## Architecture
-
-```
-index.html                  Browser workspace (static mode, in-browser SQLite via sql.js)
-        │
-        ├── src/client/     TypeScript client database layer
-        │
-src/server.ts               Native Node HTTP server (no web framework)
-        ├── services/       Matching engine, radar, dashboard, SOP state machine
-        ├── repositories/   Policy / company / match / audit repositories
-        └── db/             node:sqlite connection, schema and seeding
-                │
-                ├── static_db.json   Seed data (read on first boot)
-                └── alphafde.db      Runtime SQLite database (generated, git-ignored)
-```
-
-- Runtime: Node.js 22.5+ (`node:sqlite`), TypeScript 5.9, zero production dependencies.
-- Storage: native SQLite. The database is created and seeded from `static_db.json` automatically.
-- Static mode: `index.html` runs entirely in the browser and can be opened without a backend.
+- `/api/media_hotspots` returns three built-in demo items. External Allnet/TikHub refresh is not
+  wired; the placeholder keys in `.env.example` are not read by the server.
+- Seed entries carry `lifecycle_status` metadata, but the radar API currently filters on `urgency`
+  only. Expired and superseded entries are demo fixtures, not an automatic lifecycle engine.
+- The project is a screening and coordination aid. It does not replace government filing portals
+  and does not integrate with outbound messaging.
 
 ---
 
 ## Quick start
 
-### Requirements
-
-- Node.js 22.5 or newer (Node 24 recommended; early Node 22.x exposes `node:sqlite` behind `--experimental-sqlite`)
-- npm 10 or newer
-- Docker 24+ and Docker Compose v2 (optional, for container deployment)
-
-### Local
+Requirements: Node.js 22.5+ (Node 24 recommended; early 22.x needs `--experimental-sqlite`) and npm 10+.
 
 ```bash
-git clone https://github.com/Alpha-FDE/AlphaFDE-Studio.git
-cd AlphaFDE-Studio
+git clone https://github.com/Alpha-FDE/yunguserver.git
+cd yunguserver
 npm ci
 npm run build
 npm start
@@ -79,110 +58,83 @@ npm start
 
 Open `http://127.0.0.1:8766/`.
 
-Run the test suite:
+Run the full gate:
 
 ```bash
-npm test
+npm run verify
 ```
 
-### Docker
+It type-checks, builds, runs the zero-dependency repository guard (`scripts/verify-repo.mjs`)
+and executes the HTTP/service test suite against a temporary database.
+
+### Docker (optional)
 
 ```bash
 docker compose up -d --build
-# http://127.0.0.1:8766/
 ```
 
-The SQLite database is persisted in the `radar-data` volume at `/data/alphafde.db`.
-The health check probes `/api/health` with Node's built-in `fetch`; no extra image packages are required.
+SQLite is persisted in the `radar-data` volume at `/data/alphafde.db`.
 
 ### Static mode
 
-Open `index.html` directly, or serve the repository root with any static server.
-This mode uses the `static_db.js` seed and stores operator actions in browser storage.
-It loads `sql.js` from a CDN, so it needs network access on first load.
+Open `index.html` directly, or serve the repository root with any static server. This mode uses
+`static_db.js` and browser storage; it loads `sql.js` from a CDN on first use.
 
 ---
 
-## Environment variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `8766` | HTTP listen port |
-| `HOST` | `0.0.0.0` | HTTP bind address |
-| `DB_PATH` | `./alphafde.db` | SQLite file path; created and seeded if missing |
-| `ALLNET_API_KEY` | empty | Optional media-hotspot enrichment; leave empty to disable |
-| `TIKHUB_API_KEY` | empty | Optional media-hotspot enrichment; leave empty to disable |
-
-Copy `.env.example` to `.env` for local overrides. Never commit `.env`.
-
----
-
-## API surface
+## API overview
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/health` | Health probe and record counts |
-| GET | `/api/dashboard` | Operator dashboard summary |
-| GET | `/api/policy_radar?channel=` | Radar items by channel |
-| GET | `/api/policy_match?company_id=` | Match result for one company |
+| GET | `/api/policy_radar?channel=&benefit=` | Radar items by channel and benefit side |
+| GET | `/api/policy_match?company_id=` | Matches and SOP state for one company |
 | GET | `/api/policy_match_for?radar_id=&benefit=` | Companies eligible for one radar item |
-| GET | `/api/company_profile?company_id=` | Company profile and evidence state |
 | POST | `/api/sop` | Advance the SOP state machine for a match |
-| GET | `/skills.md` | Agent skill contract |
+| POST | `/api/confirm` | Record an operator decision; only a confirmed, non-excluded match creates a draft |
+
+`benefit` accepts `park`, `enterprise`, `both` or `all` (omit it or pass `all` to disable filtering).
 
 ---
 
-## CLI
+## Environment
 
-```bash
-node dist/cli.js list [channel]        # radar inventory
-node dist/cli.js companies             # company ledger
-node dist/cli.js match <company_id>    # matches and SOP state for one company
-node dist/cli.js stats                 # dashboard statistics
-```
-
----
-
-## Data and privacy
-
-- `static_db.json` and `static_db.js` are the shipped demo seed. All company names, contacts and
-  phone numbers are synthetic; phone numbers are masked (`138****8001`).
-- `alphafde.db`, `*.jsonl`, `pipeline_audit.log` and media caches are runtime artifacts and are
-  git-ignored. They are regenerated locally and must never contain real enterprise data.
-- Do not deploy this project with real company records unless you have a lawful basis and a
-  data-retention policy. The public demo intentionally contains no personal data.
+`PORT` (default `8766`), `HOST` (default `0.0.0.0`) and `DB_PATH` (default `./alphafde.db`) are read
+by the server. The database is created and seeded from `static_db.json` on first boot. Copy
+`.env.example` to `.env` for overrides and never commit it.
 
 ---
 
 ## Project layout
 
 ```
-src/            TypeScript server, services, repositories, database layer
-scripts/        Data build, export and fetch utilities
-policies/       Markdown source notes for policy entries
-screenshots/    Product screenshots used in documentation
+src/            HTTP server, services, repositories, SQLite layer
+scripts/        Repository guard and maintenance scripts
+policies/       Business policy notes (content, not developer instructions)
+screenshots/    Product screenshots
 logos/          Brand and platform marks
-index.html      Static workspace
-docs/           Readiness and project documentation
+index.html      Browser-only static workspace
 ```
 
 ---
 
-## Security
+## Data and privacy
 
-Please report vulnerabilities privately through GitHub Security Advisories on this repository.
-Do not open a public issue for a security report. See [SECURITY.md](SECURITY.md).
+- `static_db.json` / `static_db.js` are shipped demo seeds. Company names and contacts are
+  synthetic; phone numbers are masked.
+- `alphafde.db`, `*.jsonl`, `*.log` and media caches are runtime artifacts, git-ignored and never committed.
+- Do not deploy with real company or personal records without a lawful basis and a retention policy.
+
+---
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the change workflow and [SECURITY.md](SECURITY.md) for
+private vulnerability reporting. External product references are collected in
+[REFERENCES.md](REFERENCES.md).
 
 ---
 
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
-
----
-
-## Links
-
-- Organization: [github.com/Alpha-FDE](https://github.com/Alpha-FDE)
-- Product: [alphafde.cn](https://alphafde.cn)
-- Open-source readiness report: [docs/OPEN_SOURCE_READINESS.md](docs/OPEN_SOURCE_READINESS.md)

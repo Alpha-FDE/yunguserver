@@ -6,7 +6,7 @@ import { PolicyRepository } from "../repositories/policyRepository";
 import { CompanyRepository } from "../repositories/companyRepository";
 import { AuditRepository } from "../repositories/auditRepository";
 import { DatabaseConnection } from "../db/connection";
-import { Match, MatchState } from "../types/schema";
+import { Match, MatchState, Policy } from "../types/schema";
 import {
   PolicyMatchResponse,
   PolicyMatchForResponse,
@@ -15,6 +15,7 @@ import {
   CompanyProfileResponse
 } from "../types/api";
 import { SOP_STEPS, SOP_PRIMARY_ACTIONS } from "./sopStateMachine";
+import { HttpError } from "../httpError";
 
 export class MatchingEngine {
   private matchRepo: MatchRepository;
@@ -63,7 +64,11 @@ export class MatchingEngine {
     const policy = this.policyRepo.findById(radarId);
     if (!policy) return null;
 
-    const matches = this.matchRepo.findByRadarId(radarId);
+    // Same benefit semantics as RadarService.getRadarPolicies: a policy that
+    // does not satisfy the requested side simply yields an empty item list.
+    const matches = this.policyMatchesBenefit(policy, benefit)
+      ? this.matchRepo.findByRadarId(radarId)
+      : [];
     const isUrgent = policy.urgency === "urgent";
 
     const items = matches.map(m => {
@@ -103,10 +108,29 @@ export class MatchingEngine {
   }
 
   public confirmMatch(req: ConfirmMutationRequest): ConfirmMutationResponse {
-    const { company_id, match_id, action, operator } = req;
+    if (!req || typeof req !== "object") {
+      throw new HttpError(400, "Request body must be a JSON object");
+    }
+
+    const { company_id, match_id, action, operator = "OP-01" } = req;
+    if (action !== "confirm" && action !== "reject" && action !== "escalate") {
+      throw new HttpError(400, `Unsupported confirm action: ${String(action)}`);
+    }
+    if (typeof match_id !== "string" || !match_id.trim()) {
+      throw new HttpError(400, "match_id is required");
+    }
+    if (typeof company_id !== "string" || !company_id.trim()) {
+      throw new HttpError(400, "company_id is required");
+    }
+
     const match = this.matchRepo.findById(match_id);
     if (!match) {
-      throw new Error(`Match not found for id: ${match_id}`);
+      throw new HttpError(404, `Match not found for id: ${match_id}`);
+    }
+
+    // A rejected match must never become an outbound draft.
+    if (action === "confirm" && match.state === "排除") {
+      throw new HttpError(400, "Cannot confirm a match that was excluded", { draft: null });
     }
 
     let nextState: MatchState = match.state;
@@ -135,6 +159,20 @@ export class MatchingEngine {
       state: nextState,
       draft
     };
+  }
+
+  private policyMatchesBenefit(policy: Policy, benefit?: string): boolean {
+    if (!benefit || benefit === "all") return true;
+    switch (benefit) {
+      case "park":
+        return policy.helps_park === true;
+      case "enterprise":
+        return policy.helps_enterprise === true;
+      case "both":
+        return policy.benefit === "both" || (policy.helps_park === true && policy.helps_enterprise === true);
+      default:
+        return true;
+    }
   }
 
   public getCompanyProfile(companyId: string): CompanyProfileResponse | null {

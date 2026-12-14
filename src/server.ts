@@ -15,10 +15,12 @@ import { MatchService } from "./services/matchService";
 import { DashboardService } from "./services/dashboardService";
 import { SopStateMachine } from "./services/sopStateMachine";
 import { MatchingEngine } from "./services/matchingEngine";
+import { HttpError } from "./httpError";
 
 const ROOT = path.resolve(__dirname, "../");
 const PORT = parseInt(process.env.PORT || "8766", 10);
 const HOST = process.env.HOST || "0.0.0.0";
+const MAX_BODY_BYTES = 1024 * 1024;
 
 const policyRepo = new PolicyRepository();
 const companyRepo = new CompanyRepository();
@@ -53,23 +55,54 @@ function sendFile(res: http.ServerResponse, filePath: string, contentType: strin
 function parseJsonBody<T = any>(req: http.IncomingMessage): Promise<T> {
   return new Promise((resolve, reject) => {
     let body = "";
+    let receivedBytes = 0;
+    let settled = false;
+
+    const fail = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
     req.on("data", chunk => {
+      if (settled) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_BODY_BYTES) {
+        fail(new HttpError(413, "Request body too large"));
+        return;
+      }
       body += chunk.toString();
     });
     req.on("end", () => {
+      if (settled) return;
       try {
-        resolve(body ? JSON.parse(body) : {});
-      } catch (e) {
-        reject(new Error("Invalid JSON body"));
+        const parsed = body ? JSON.parse(body) : ({} as T);
+        settled = true;
+        resolve(parsed);
+      } catch {
+        fail(new HttpError(400, "Invalid JSON body"));
       }
     });
-    req.on("error", reject);
+    req.on("error", fail);
   });
 }
 
 const server = http.createServer(async (req, res) => {
+  const rawPath = (req.url || "/").split("?")[0];
+  // Reject traversal before WHATWG URL parsing can normalize dot segments away.
+  if (/\.\.(?:\/|%2f|$)/i.test(rawPath) || /%2e%2e/i.test(rawPath)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Forbidden");
+    return;
+  }
+
   const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const pathname = decodeURIComponent(parsedUrl.pathname);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(parsedUrl.pathname);
+  } catch {
+    return sendJson(res, 400, { error: "Malformed URL path" });
+  }
   const query = Object.fromEntries(parsedUrl.searchParams.entries());
   const method = req.method?.toUpperCase() || "GET";
 
@@ -84,9 +117,6 @@ const server = http.createServer(async (req, res) => {
     // 1. Static Files
     if (pathname === "/" || pathname === "/index.html") {
       return sendFile(res, path.join(ROOT, "index.html"), "text/html; charset=utf-8");
-    }
-    if (pathname === "/skills.md") {
-      return sendFile(res, path.join(ROOT, "skills.md"), "text/markdown; charset=utf-8");
     }
     if (pathname === "/static_db.js") {
       return sendFile(res, path.join(ROOT, "static_db.js"), "application/javascript; charset=utf-8");
@@ -175,7 +205,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === "/api/policy_match_for") {
-      const rid = query.radar_id as string;
+      const rid = typeof query.radar_id === "string" ? query.radar_id.trim() : "";
+      if (!rid) {
+        return sendJson(res, 400, { error: "radar_id is required" });
+      }
       const resp = matchingEngine.getMatchesForRadar(rid, query.benefit as string);
       if (!resp) return sendJson(res, 404, { error: "Radar item not found" });
       return sendJson(res, 200, resp);
@@ -250,14 +283,23 @@ const server = http.createServer(async (req, res) => {
     // Fallback 404
     sendJson(res, 404, { error: `Endpoint not found: ${pathname}` });
   } catch (err: any) {
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    if (err instanceof HttpError) {
+      return sendJson(res, err.status, { error: err.message, ...(err.details || {}) });
+    }
     console.error("[ServerError]", err);
     sendJson(res, 500, { error: err.message || "Internal Server Error" });
   }
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`📡 [TypeScript] 云谷企服雷达智能匹配系统 监听 http://${HOST}:${PORT}/`);
-  console.log(`   本地地址: http://127.0.0.1:${PORT}/`);
+  const address = server.address();
+  const actualPort = typeof address === "object" && address ? address.port : PORT;
+  console.log(`[TypeScript] 云谷企服雷达智能匹配系统 监听 http://${HOST}:${actualPort}/`);
+  console.log(`   本地地址: http://127.0.0.1:${actualPort}/`);
 });
 
 export default server;
