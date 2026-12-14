@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="screenshots/AlphaFDE_logo.jpg" alt="Alpha-FDE" width="96" />
+</p>
+
 # AlphaFDE Studio — 云谷政策雷达
 
 **面向科技园区与孵化器的政策匹配与企业服务流水线。**

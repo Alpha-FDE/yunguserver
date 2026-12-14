@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="screenshots/AlphaFDE_logo.jpg" alt="Alpha-FDE" width="96" />
+</p>
+
 # AlphaFDE Studio — Yungu Policy Radar
 
 **Province/municipal policy matching and enterprise-service pipeline for technology parks and incubators.**
