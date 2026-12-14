@@ -6,6 +6,13 @@ import { AuditRepository } from "../repositories/auditRepository";
 import { DatabaseConnection } from "../db/connection";
 import { SopStatus, SopStepDef } from "../types/schema";
 import { SopMutationRequest, SopMutationResponse } from "../types/api";
+import { HttpError } from "../httpError";
+import {
+  assertJsonObject,
+  parseOperator,
+  parseOptionalNote,
+  requireNonEmptyString
+} from "../requestValidation";
 
 export const SOP_STEPS: SopStepDef[] = [
   { id: "send", label: "发送", index: 0 },
@@ -35,10 +42,19 @@ export class SopStateMachine {
   }
 
   public transition(req: SopMutationRequest): SopMutationResponse {
-    const { match_id, action, operator = "OP-01", note } = req;
-    const match = this.matchRepo.findById(match_id);
+    const body = assertJsonObject(req);
+
+    const action = body.action;
+    if (action !== "next" && action !== "accept" && action !== "reject" && action !== "reset") {
+      throw new HttpError(400, `Unsupported SOP action: ${String(action)}`);
+    }
+    const matchId = requireNonEmptyString(body.match_id, "match_id");
+    const operator = parseOperator(body.operator);
+    const note = parseOptionalNote(body.note);
+
+    const match = this.matchRepo.findById(matchId);
     if (!match) {
-      throw new Error(`Match not found for id: ${match_id}`);
+      throw new HttpError(404, `Match not found for id: ${matchId}`);
     }
 
     let currentStep = match.sop_step;
@@ -47,6 +63,9 @@ export class SopStateMachine {
 
     switch (action) {
       case "next":
+        if (match.sop_status === "rejected") {
+          throw new HttpError(400, "Cannot advance a rejected match");
+        }
         if (currentStep < 4) {
           nextStep = currentStep + 1;
         }
@@ -56,8 +75,14 @@ export class SopStateMachine {
         break;
 
       case "accept":
-        // Only valid if currently at 'send' step
-        nextStep = Math.max(currentStep, 1);
+        if (match.sop_status === "rejected") {
+          throw new HttpError(400, "Cannot accept a rejected match");
+        }
+        // Only valid if currently at the initial 'send' step.
+        if (currentStep !== 0) {
+          throw new HttpError(400, "accept is only allowed at the send step");
+        }
+        nextStep = 1;
         nextStatus = "active";
         break;
 
@@ -69,18 +94,15 @@ export class SopStateMachine {
         nextStep = Math.max(0, currentStep - 1);
         nextStatus = "active";
         break;
-
-      default:
-        throw new Error(`Unsupported SOP action: ${action}`);
     }
 
     const primaryAction = SOP_PRIMARY_ACTIONS[nextStep] || "标记已通过";
 
     // Run update in transaction
     this.conn.transaction(() => {
-      this.matchRepo.updateSop(match_id, nextStep, nextStatus, primaryAction);
+      this.matchRepo.updateSop(matchId, nextStep, nextStatus, primaryAction);
       this.auditRepo.recordSopAction(
-        match_id,
+        matchId,
         action,
         operator,
         currentStep,
@@ -92,7 +114,7 @@ export class SopStateMachine {
 
     return {
       ok: true,
-      match_id,
+      match_id: matchId,
       current: nextStep,
       sop_step: nextStep,
       sop_status: nextStatus,

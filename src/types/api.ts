@@ -87,7 +87,16 @@ export interface ConfirmMutationRequest {
   company_id: string;
   match_id: string;
   action: "confirm" | "reject" | "escalate";
-  operator: string;
+  operator?: string;
+  note?: string | null;
+}
+
+export interface ReviewMutationRequest {
+  company_id: string;
+  match_id: string;
+  action: "confirm" | "reject" | "escalate" | "submit" | "return";
+  operator?: string;
+  note?: string | null;
 }
 
 export interface ConfirmMutationResponse {

@@ -4,10 +4,11 @@
   "description": "云谷企服雷达智能匹配系统 · Fullstack TypeScript Engine",
   "main": "dist/server.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && node -e \"require('node:fs').copyFileSync('dist/client/alpha_db.js','alpha_db.js')\"",
     "start": "node dist/server.js",
     "dev": "tsc -w",
-    "test": "node dist/test.js"
+    "test": "node dist/test.js",
+    "verify": "npx tsc --noEmit && npm run build && node scripts/verify-repo.mjs && npm test"
   },
   "devDependencies": {
     "@types/node": "^22.20.4",

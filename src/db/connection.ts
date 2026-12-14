@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export class DatabaseConnection {
-  private static instance: DatabaseConnection;
+  private static instance: DatabaseConnection | null = null;
   private db: DatabaseSync;
   private readonly dbPath: string;
 
@@ -30,6 +30,17 @@ export class DatabaseConnection {
       DatabaseConnection.instance = new DatabaseConnection(customPath);
     }
     return DatabaseConnection.instance;
+  }
+
+  public close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // Already closed; closing twice is harmless for callers.
+    }
+    if (DatabaseConnection.instance === this) {
+      DatabaseConnection.instance = null;
+    }
   }
 
   private runMigrations(): void {

@@ -6,15 +6,26 @@ import { PolicyRepository } from "../repositories/policyRepository";
 import { CompanyRepository } from "../repositories/companyRepository";
 import { AuditRepository } from "../repositories/auditRepository";
 import { DatabaseConnection } from "../db/connection";
-import { Match, MatchState } from "../types/schema";
+import { Match, MatchState, Policy } from "../types/schema";
 import {
   PolicyMatchResponse,
   PolicyMatchForResponse,
   ConfirmMutationRequest,
   ConfirmMutationResponse,
+  ReviewMutationRequest,
   CompanyProfileResponse
 } from "../types/api";
 import { SOP_STEPS, SOP_PRIMARY_ACTIONS } from "./sopStateMachine";
+import { HttpError } from "../httpError";
+import {
+  assertJsonObject,
+  parseOperator,
+  parseOptionalNote,
+  requireNonEmptyString
+} from "../requestValidation";
+
+const CONFIRM_ACTIONS = new Set(["confirm", "reject", "escalate"]);
+const REVIEW_ACTIONS = new Set(["confirm", "reject", "escalate", "submit", "return"]);
 
 export class MatchingEngine {
   private matchRepo: MatchRepository;
@@ -63,7 +74,11 @@ export class MatchingEngine {
     const policy = this.policyRepo.findById(radarId);
     if (!policy) return null;
 
-    const matches = this.matchRepo.findByRadarId(radarId);
+    // Same benefit semantics as RadarService.getRadarPolicies: a policy that
+    // does not satisfy the requested side simply yields an empty item list.
+    const matches = this.policyMatchesBenefit(policy, benefit)
+      ? this.matchRepo.findByRadarId(radarId)
+      : [];
     const isUrgent = policy.urgency === "urgent";
 
     const items = matches.map(m => {
@@ -103,10 +118,40 @@ export class MatchingEngine {
   }
 
   public confirmMatch(req: ConfirmMutationRequest): ConfirmMutationResponse {
-    const { company_id, match_id, action, operator } = req;
-    const match = this.matchRepo.findById(match_id);
+    return this.applyMatchMutation(req, CONFIRM_ACTIONS, "confirm");
+  }
+
+  public reviewMatch(req: ReviewMutationRequest): ConfirmMutationResponse {
+    return this.applyMatchMutation(req, REVIEW_ACTIONS, "review");
+  }
+
+  private applyMatchMutation(
+    req: unknown,
+    allowedActions: ReadonlySet<string>,
+    endpointKind: "confirm" | "review"
+  ): ConfirmMutationResponse {
+    const body = assertJsonObject(req);
+
+    const action = body.action;
+    if (typeof action !== "string" || !allowedActions.has(action)) {
+      throw new HttpError(400, `Unsupported ${endpointKind} action: ${String(action)}`);
+    }
+    const matchId = requireNonEmptyString(body.match_id, "match_id");
+    const companyId = requireNonEmptyString(body.company_id, "company_id");
+    const operator = parseOperator(body.operator);
+    parseOptionalNote(body.note);
+
+    const match = this.matchRepo.findById(matchId);
     if (!match) {
-      throw new Error(`Match not found for id: ${match_id}`);
+      throw new HttpError(404, `Match not found for id: ${matchId}`);
+    }
+    if (match.company_id !== companyId) {
+      throw new HttpError(400, "company_id does not match the match record");
+    }
+
+    // A rejected match must never become an outbound draft.
+    if (action === "confirm" && match.state === "排除") {
+      throw new HttpError(400, "Cannot confirm a match that was excluded", { draft: null });
     }
 
     let nextState: MatchState = match.state;
@@ -120,21 +165,42 @@ export class MatchingEngine {
       draft = `【企服通知】您好，关于申报《${title}》，园区专员已初审确认符合申报条件。申报窗口剩余约 ${days} 天，请及时与专员沟通补充材料。`;
     } else if (action === "reject") {
       nextState = "排除";
+      draft = null;
+    } else if (action === "submit") {
+      nextState = "待审核";
+      draft = null;
+    } else if (action === "return") {
+      nextState = "待检验";
+      draft = null;
     }
 
     this.conn.transaction(() => {
-      this.matchRepo.updateStateAndDraft(match_id, nextState, draft);
-      this.auditRepo.recordConfirmAction(company_id, match_id, action, operator, draft);
+      this.matchRepo.updateStateAndDraft(matchId, nextState, draft);
+      this.auditRepo.recordConfirmAction(companyId, matchId, action, operator, draft);
     });
 
     return {
       ok: true,
-      company_id,
-      match_id,
+      company_id: companyId,
+      match_id: matchId,
       action,
       state: nextState,
       draft
     };
+  }
+
+  private policyMatchesBenefit(policy: Policy, benefit?: string): boolean {
+    if (!benefit || benefit === "all") return true;
+    switch (benefit) {
+      case "park":
+        return policy.helps_park === true;
+      case "enterprise":
+        return policy.helps_enterprise === true;
+      case "both":
+        return policy.benefit === "both" || (policy.helps_park === true && policy.helps_enterprise === true);
+      default:
+        return true;
+    }
   }
 
   public getCompanyProfile(companyId: string): CompanyProfileResponse | null {

@@ -20,11 +20,13 @@ export class AuditRepository {
     companyId?: string,
     note?: string
   ): void {
+    const safeOperator = typeof operator === "string" && operator.trim() ? operator.trim() : "OP-01";
+    const safeNote = typeof note === "string" && note.length > 0 ? note : null;
     const sql = `
       INSERT INTO sop_logs (match_id, company_id, action, old_step, new_step, operator, note, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `;
-    this.conn.execute(sql, [matchId, companyId || null, action, oldStep ?? null, newStep ?? null, operator, note || null]);
+    this.conn.execute(sql, [matchId, companyId || null, action, oldStep ?? null, newStep ?? null, safeOperator, safeNote]);
   }
 
   public recordConfirmAction(
@@ -34,19 +36,23 @@ export class AuditRepository {
     operator: string = "OP-01",
     draft?: string | null
   ): void {
+    const safeOperator = typeof operator === "string" && operator.trim() ? operator.trim() : "OP-01";
+    const safeDraft = typeof draft === "string" && draft.length > 0 ? draft : null;
     const sql = `
       INSERT INTO confirm_logs (company_id, match_id, action, operator, draft, created_at)
       VALUES (?, ?, ?, ?, ?, datetime('now'))
     `;
-    this.conn.execute(sql, [companyId, matchId, action, operator, draft || null]);
+    this.conn.execute(sql, [companyId, matchId, action, safeOperator, safeDraft]);
   }
 
   public recordRemind(companyId: string, channel: string, operator: string = "OP-01", note?: string): void {
+    const safeOperator = typeof operator === "string" && operator.trim() ? operator.trim() : "OP-01";
+    const safeNote = typeof note === "string" && note.length > 0 ? note : null;
     const sql = `
       INSERT INTO remind_logs (company_id, channel, operator, note, created_at)
       VALUES (?, ?, ?, ?, datetime('now'))
     `;
-    this.conn.execute(sql, [companyId, channel, operator, note || null]);
+    this.conn.execute(sql, [companyId, channel, safeOperator, safeNote]);
   }
 
   public getRecentSopLogs(limit: number = 50): SopLog[] {

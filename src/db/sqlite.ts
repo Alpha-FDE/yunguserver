@@ -168,6 +168,14 @@ export class SqliteManager {
   public getRawDb(): DatabaseSync {
     return this.db;
   }
+
+  public close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // Already closed; closing twice is harmless for callers.
+    }
+  }
 }
 
 // Global Singleton
